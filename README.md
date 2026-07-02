@@ -12,6 +12,8 @@ Local web app that reads a YouTube livestream chat, translates messages, and sho
 
 The server keeps one shared YouTube reader per video ID. Multiple browser clients subscribe to that shared reader, so opening the same stream in several tabs does not multiply YouTube Data API usage.
 
+`YOUTUBE_READER=auto` uses the official YouTube Data API first, then falls back to an unofficial live-chat reader when the YouTube API quota is exhausted. Set `YOUTUBE_READER=unofficial` to avoid YouTube Data API usage entirely.
+
 ## Setup
 
 ```powershell

@@ -2,6 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { LiveChat } from "youtube-chat";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,6 +14,7 @@ const port = Number(process.env.PORT || 5177);
 const translationCache = new Map();
 const activeStreams = new Map();
 const streamIdleTimeoutMs = Number(process.env.STREAM_IDLE_TIMEOUT_MS || 30000);
+const unofficialChatIntervalMs = Number(process.env.UNOFFICIAL_CHAT_INTERVAL_MS || 1000);
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -21,7 +23,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/config") {
       sendJson(res, {
         hasYouTubeKey: hasConfiguredSecret(process.env.YOUTUBE_API_KEY),
-        provider: process.env.TRANSLATE_PROVIDER || "none"
+        provider: process.env.TRANSLATE_PROVIDER || "none",
+        reader: getReaderMode()
       });
       return;
     }
@@ -59,7 +62,7 @@ async function handleStream(url, req, res) {
   });
 
   try {
-    if (!hasConfiguredSecret(process.env.YOUTUBE_API_KEY)) {
+    if (getReaderMode() !== "unofficial" && !hasConfiguredSecret(process.env.YOUTUBE_API_KEY)) {
       throw new Error("Missing YOUTUBE_API_KEY in .env");
     }
 
@@ -100,6 +103,8 @@ class SharedChatStream {
     this.idleTimer = undefined;
     this.nextPageToken = undefined;
     this.waitMs = 3000;
+    this.reader = getReaderMode();
+    this.unofficialChat = undefined;
   }
 
   addClient(client) {
@@ -140,13 +145,43 @@ class SharedChatStream {
 
   async run() {
     try {
+      if (this.reader === "unofficial") {
+        await this.runUnofficial();
+        return;
+      }
+
+      try {
+        await this.runOfficial();
+      } catch (error) {
+        if (this.reader === "auto" && isQuotaError(error)) {
+          this.status = {
+            message: "YouTube Data API quota is exhausted. Switching to unofficial chat reader..."
+          };
+          this.broadcast("status", this.status);
+          await this.runUnofficial();
+          return;
+        }
+        throw error;
+      }
+    } catch (error) {
+      this.sendFatal(error);
+    } finally {
+      this.running = false;
+      if (this.clients.size === 0 || this.closed || this.fatalError) {
+        activeStreams.delete(this.videoId);
+      }
+    }
+  }
+
+  async runOfficial() {
       const live = await this.youtube.getLiveChat(this.videoId);
       this.meta = {
         videoId: this.videoId,
         title: live.title,
         channelTitle: live.channelTitle,
         liveChatId: live.liveChatId,
-        provider: process.env.TRANSLATE_PROVIDER || "none"
+        provider: process.env.TRANSLATE_PROVIDER || "none",
+        reader: "api"
       };
       this.broadcastMeta();
 
@@ -182,8 +217,7 @@ class SharedChatStream {
         } catch (error) {
           const message = readableApiError(error);
           if (isQuotaError(error)) {
-            this.sendFatal(error);
-            break;
+            throw error;
           }
           this.broadcast("app-error", { message });
           this.waitMs = Math.max(this.waitMs, 5000);
@@ -191,12 +225,69 @@ class SharedChatStream {
 
         await sleep(this.waitMs, this);
       }
-    } finally {
-      this.running = false;
-      if (this.clients.size === 0 || this.closed || this.fatalError) {
-        activeStreams.delete(this.videoId);
+  }
+
+  async runUnofficial() {
+    this.meta = {
+      videoId: this.videoId,
+      title: `YouTube live ${this.videoId}`,
+      channelTitle: "YouTube",
+      liveChatId: `unofficial:${this.videoId}`,
+      provider: process.env.TRANSLATE_PROVIDER || "none",
+      reader: "unofficial"
+    };
+    this.broadcastMeta();
+
+    await new Promise((resolve, reject) => {
+      if (this.closed) {
+        resolve();
+        return;
       }
-    }
+
+      const liveChat = new LiveChat({ liveId: this.videoId }, unofficialChatIntervalMs);
+      this.unofficialChat = liveChat;
+
+      liveChat.on("start", (liveId) => {
+        this.meta = {
+          ...this.meta,
+          videoId: liveId || this.videoId
+        };
+        this.status = { message: "Connected through unofficial YouTube chat reader." };
+        this.broadcast("status", this.status);
+        this.broadcastMeta();
+      });
+
+      liveChat.on("chat", (chatItem) => {
+        const message = normalizeUnofficialChatMessage(chatItem);
+        if (!message.text || this.sentIds.has(message.id)) return;
+        this.sentIds.add(message.id);
+        this.pushHistory(message);
+        this.broadcastMessage(message);
+      });
+
+      liveChat.on("end", (reason) => {
+        this.status = { message: reason || "Unofficial chat reader stopped." };
+        this.broadcast("status", this.status);
+        this.endClients();
+        this.close();
+        resolve();
+      });
+
+      liveChat.on("error", (error) => {
+        const message = error?.message || String(error || "Unofficial chat reader failed.");
+        if (this.closed) {
+          resolve();
+          return;
+        }
+        reject(new Error(`Unofficial chat reader failed: ${message}`));
+      });
+
+      liveChat.start().then((ok) => {
+        if (!ok && !this.closed) {
+          reject(new Error("Unofficial chat reader could not start. The stream may be offline, ended, or chat is disabled."));
+        }
+      }).catch(reject);
+    });
   }
 
   scheduleIdleStop() {
@@ -211,6 +302,11 @@ class SharedChatStream {
   close() {
     this.closed = true;
     clearTimeout(this.idleTimer);
+    if (this.unofficialChat) {
+      const chat = this.unofficialChat;
+      this.unofficialChat = undefined;
+      chat.stop("Stream closed");
+    }
     activeStreams.delete(this.videoId);
   }
 
@@ -520,6 +616,36 @@ function normalizeLiveChatMessage(item) {
   };
 }
 
+function normalizeUnofficialChatMessage(item) {
+  const author = item.author || {};
+  const timestamp =
+    item.timestamp instanceof Date
+      ? item.timestamp.toISOString()
+      : new Date(item.timestamp || Date.now()).toISOString();
+  const text = (item.message || [])
+    .map((part) => {
+      if (typeof part?.text === "string") return part.text;
+      if (typeof part?.emojiText === "string") return part.emojiText;
+      if (typeof part?.alt === "string") return part.alt;
+      return "";
+    })
+    .join("")
+    .trim();
+
+  return {
+    id: item.id || `${author.channelId || "anon"}:${timestamp}:${text}`,
+    type: item.superchat ? "superChatEvent" : "textMessageEvent",
+    publishedAt: timestamp,
+    authorName: author.name || "Unknown",
+    authorPhoto: author.thumbnail?.url || "",
+    authorChannelUrl: author.channelId ? `https://www.youtube.com/channel/${author.channelId}` : "",
+    isOwner: Boolean(item.isOwner),
+    isModerator: Boolean(item.isModerator),
+    isSponsor: Boolean(item.isMembership),
+    text
+  };
+}
+
 function extractYouTubeVideoId(input) {
   const value = input.trim();
   if (!value) return "";
@@ -618,6 +744,11 @@ function loadEnv(filePath) {
 
 function normalizeLang(lang) {
   return String(lang || "").trim().toLowerCase().replace("_", "-") || "auto";
+}
+
+function getReaderMode() {
+  const mode = String(process.env.YOUTUBE_READER || "auto").trim().toLowerCase();
+  return ["api", "unofficial", "auto"].includes(mode) ? mode : "auto";
 }
 
 function hasConfiguredSecret(value) {

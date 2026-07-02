@@ -10,6 +10,8 @@ Local web app that reads a YouTube livestream chat, translates messages, and sho
 4. It translates message text with the provider from `.env`.
 5. It streams translated messages to the browser with Server-Sent Events.
 
+The server keeps one shared YouTube reader per video ID. Multiple browser clients subscribe to that shared reader, so opening the same stream in several tabs does not multiply YouTube Data API usage.
+
 ## Setup
 
 ```powershell

@@ -11,6 +11,8 @@ loadEnv(path.join(__dirname, ".env"));
 
 const port = Number(process.env.PORT || 5177);
 const translationCache = new Map();
+const activeStreams = new Map();
+const streamIdleTimeoutMs = Number(process.env.STREAM_IDLE_TIMEOUT_MS || 30000);
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -56,14 +58,8 @@ async function handleStream(url, req, res) {
     "X-Accel-Buffering": "no"
   });
 
-  const state = { closed: false };
-  req.on("close", () => {
-    state.closed = true;
-  });
-
   try {
-    const youtube = new YouTubeClient(process.env.YOUTUBE_API_KEY);
-    if (!hasConfiguredSecret(youtube.apiKey)) {
+    if (!hasConfiguredSecret(process.env.YOUTUBE_API_KEY)) {
       throw new Error("Missing YOUTUBE_API_KEY in .env");
     }
 
@@ -72,70 +68,247 @@ async function handleStream(url, req, res) {
       throw new Error("Paste a valid YouTube livestream URL or video ID.");
     }
 
-    sse(res, "status", { message: "Resolving livestream chat..." });
-    const live = await youtube.getLiveChat(videoId);
-
-    sse(res, "meta", {
-      videoId,
-      title: live.title,
-      channelTitle: live.channelTitle,
-      liveChatId: live.liveChatId,
-      targetLang,
-      provider: process.env.TRANSLATE_PROVIDER || "none"
-    });
-
-    let nextPageToken;
-    let waitMs = 3000;
-    const sentIds = new Set();
-
-    while (!state.closed) {
-      try {
-        const page = await youtube.listLiveChatMessages(live.liveChatId, nextPageToken);
-        nextPageToken = page.nextPageToken || nextPageToken;
-        waitMs = Math.max(Number(page.pollingIntervalMillis || waitMs), 1500);
-
-        for (const item of page.items || []) {
-          if (!item?.id || sentIds.has(item.id)) continue;
-          sentIds.add(item.id);
-
-          const message = normalizeLiveChatMessage(item);
-          if (!message.text) continue;
-
-          let translatedText = message.text;
-          let translationError = "";
-          try {
-            translatedText = await translateText(message.text, {
-              sourceLang,
-              targetLang
-            });
-          } catch (error) {
-            translationError = readableApiError(error);
-          }
-
-          sse(res, "message", {
-            ...message,
-            translatedText,
-            translationError,
-            targetLang
-          });
-        }
-
-        if (page.offlineAt) {
-          sse(res, "status", { message: "Livestream chat is offline.", offlineAt: page.offlineAt });
-          break;
-        }
-      } catch (error) {
-        sse(res, "app-error", { message: readableApiError(error) });
-        waitMs = Math.max(waitMs, 5000);
-      }
-
-      await sleep(waitMs, state);
-    }
+    const stream = getSharedStream(videoId);
+    stream.addClient({ req, res, sourceLang, targetLang });
   } catch (error) {
     sse(res, "app-error", { message: readableApiError(error), fatal: true });
-  } finally {
     res.end();
   }
+}
+
+function getSharedStream(videoId) {
+  let stream = activeStreams.get(videoId);
+  if (!stream) {
+    stream = new SharedChatStream(videoId);
+    activeStreams.set(videoId, stream);
+  }
+  return stream;
+}
+
+class SharedChatStream {
+  constructor(videoId) {
+    this.videoId = videoId;
+    this.youtube = new YouTubeClient(process.env.YOUTUBE_API_KEY);
+    this.clients = new Set();
+    this.history = [];
+    this.sentIds = new Set();
+    this.status = { message: "Resolving livestream chat..." };
+    this.meta = undefined;
+    this.fatalError = undefined;
+    this.running = false;
+    this.closed = false;
+    this.idleTimer = undefined;
+    this.nextPageToken = undefined;
+    this.waitMs = 3000;
+  }
+
+  addClient(client) {
+    this.clients.add(client);
+    clearTimeout(this.idleTimer);
+
+    reqKeepAlive(client.res);
+    sse(client.res, "status", this.status);
+    if (this.meta) {
+      this.sendMeta(client);
+      this.sendHistory(client);
+    }
+    if (this.fatalError) {
+      sse(client.res, "app-error", { message: this.fatalError, fatal: true });
+      client.res.end();
+      this.clients.delete(client);
+      return;
+    }
+
+    client.req.on("close", () => {
+      client.closed = true;
+      this.clients.delete(client);
+      if (this.clients.size === 0) {
+        this.scheduleIdleStop();
+      }
+    });
+
+    this.start();
+  }
+
+  start() {
+    if (this.running || this.closed) return;
+    this.running = true;
+    this.run().catch((error) => {
+      this.sendFatal(error);
+    });
+  }
+
+  async run() {
+    try {
+      const live = await this.youtube.getLiveChat(this.videoId);
+      this.meta = {
+        videoId: this.videoId,
+        title: live.title,
+        channelTitle: live.channelTitle,
+        liveChatId: live.liveChatId,
+        provider: process.env.TRANSLATE_PROVIDER || "none"
+      };
+      this.broadcastMeta();
+
+      while (!this.closed) {
+        if (this.clients.size === 0) {
+          await sleep(1000, this);
+          continue;
+        }
+
+        try {
+          const page = await this.youtube.listLiveChatMessages(this.meta.liveChatId, this.nextPageToken);
+          this.nextPageToken = page.nextPageToken || this.nextPageToken;
+          this.waitMs = Math.max(Number(page.pollingIntervalMillis || this.waitMs), 1500);
+
+          for (const item of page.items || []) {
+            if (!item?.id || this.sentIds.has(item.id)) continue;
+            this.sentIds.add(item.id);
+
+            const message = normalizeLiveChatMessage(item);
+            if (!message.text) continue;
+
+            this.pushHistory(message);
+            this.broadcastMessage(message);
+          }
+
+          if (page.offlineAt) {
+            this.status = { message: "Livestream chat is offline.", offlineAt: page.offlineAt };
+            this.broadcast("status", this.status);
+            this.endClients();
+            this.close();
+            break;
+          }
+        } catch (error) {
+          const message = readableApiError(error);
+          if (isQuotaError(error)) {
+            this.sendFatal(error);
+            break;
+          }
+          this.broadcast("app-error", { message });
+          this.waitMs = Math.max(this.waitMs, 5000);
+        }
+
+        await sleep(this.waitMs, this);
+      }
+    } finally {
+      this.running = false;
+      if (this.clients.size === 0 || this.closed || this.fatalError) {
+        activeStreams.delete(this.videoId);
+      }
+    }
+  }
+
+  scheduleIdleStop() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      if (this.clients.size === 0) {
+        this.close();
+      }
+    }, streamIdleTimeoutMs);
+  }
+
+  close() {
+    this.closed = true;
+    clearTimeout(this.idleTimer);
+    activeStreams.delete(this.videoId);
+  }
+
+  sendFatal(error) {
+    const message = readableApiError(error);
+    this.fatalError = message;
+    this.broadcast("app-error", { message, fatal: true });
+    for (const client of this.clients) {
+      client.closed = true;
+      client.res.end();
+    }
+    this.clients.clear();
+    this.close();
+  }
+
+  endClients() {
+    for (const client of this.clients) {
+      client.closed = true;
+      client.res.end();
+    }
+    this.clients.clear();
+  }
+
+  broadcast(event, data) {
+    for (const client of this.clients) {
+      if (!client.closed) {
+        sse(client.res, event, data);
+      }
+    }
+  }
+
+  broadcastMeta() {
+    for (const client of this.clients) {
+      this.sendMeta(client);
+    }
+  }
+
+  sendMeta(client) {
+    sse(client.res, "meta", {
+      ...this.meta,
+      targetLang: client.targetLang
+    });
+  }
+
+  pushHistory(message) {
+    this.history.push(message);
+    if (this.history.length > 200) {
+      this.history.shift();
+    }
+  }
+
+  sendHistory(client) {
+    for (const message of this.history) {
+      this.sendTranslatedMessage(client, message);
+    }
+  }
+
+  broadcastMessage(message) {
+    for (const client of this.clients) {
+      this.sendTranslatedMessage(client, message);
+    }
+  }
+
+  async sendTranslatedMessage(client, message) {
+    if (client.closed) return;
+
+    let translatedText = message.text;
+    let translationError = "";
+    try {
+      translatedText = await translateText(message.text, {
+        sourceLang: client.sourceLang,
+        targetLang: client.targetLang
+      });
+    } catch (error) {
+      translationError = readableApiError(error);
+    }
+
+    if (!client.closed) {
+      sse(client.res, "message", {
+        ...message,
+        translatedText,
+        translationError,
+        targetLang: client.targetLang
+      });
+    }
+  }
+}
+
+function reqKeepAlive(res) {
+  res.write(": connected\n\n");
+}
+
+function isQuotaError(error) {
+  const googleError = error?.details?.error;
+  const googleDetails = googleError?.details || [];
+  const errorInfo = googleDetails.find((item) => item["@type"] === "type.googleapis.com/google.rpc.ErrorInfo");
+  const reason = errorInfo?.reason || googleError?.errors?.[0]?.reason || "";
+  return reason === "quotaExceeded" || reason === "dailyLimitExceeded";
 }
 
 class YouTubeClient {

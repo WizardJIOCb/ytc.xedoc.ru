@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Autochat</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <section class="control-panel" aria-label="Controls">
+        <div class="brand">
+          <div class="mark">A</div>
+          <div>
+            <h1>Autochat</h1>
+            <p>Live YouTube chat translator</p>
+          </div>
+        </div>
+
+        <form id="chatForm" class="form">
+          <label>
+            <span>Livestream URL or video ID</span>
+            <input
+              id="videoInput"
+              name="video"
+              autocomplete="off"
+              placeholder="https://www.youtube.com/watch?v=..."
+              required
+            />
+          </label>
+
+          <div class="inline-fields">
+            <label>
+              <span>Target</span>
+              <select id="targetLang" name="target">
+                <option value="ru" selected>Russian</option>
+                <option value="en">English</option>
+                <option value="es">Spanish</option>
+                <option value="de">German</option>
+                <option value="fr">French</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+              </select>
+            </label>
+
+            <label>
+              <span>Source</span>
+              <select id="sourceLang" name="source">
+                <option value="auto" selected>Auto</option>
+                <option value="en">English</option>
+                <option value="ru">Russian</option>
+                <option value="ja">Japanese</option>
+                <option value="ko">Korean</option>
+                <option value="es">Spanish</option>
+                <option value="de">German</option>
+                <option value="fr">French</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="actions">
+            <button id="startButton" type="submit">Start</button>
+            <button id="stopButton" class="secondary" type="button" disabled>Stop</button>
+          </div>
+        </form>
+
+        <div class="status-line">
+          <span id="statusDot" class="dot idle"></span>
+          <span id="statusText">Idle</span>
+        </div>
+      </section>
+
+      <section class="feed-shell" aria-label="Translated chat">
+        <header class="feed-header">
+          <div>
+            <p id="channelTitle">No stream connected</p>
+            <h2 id="streamTitle">Waiting for a live chat</h2>
+          </div>
+          <button id="clearButton" class="icon-button" type="button" aria-label="Clear chat">Clear</button>
+        </header>
+
+        <ol id="messageFeed" class="feed"></ol>
+      </section>
+    </main>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

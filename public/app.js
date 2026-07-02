@@ -1,0 +1,192 @@
+const form = document.querySelector("#chatForm");
+const videoInput = document.querySelector("#videoInput");
+const targetLang = document.querySelector("#targetLang");
+const sourceLang = document.querySelector("#sourceLang");
+const startButton = document.querySelector("#startButton");
+const stopButton = document.querySelector("#stopButton");
+const clearButton = document.querySelector("#clearButton");
+const feed = document.querySelector("#messageFeed");
+const statusDot = document.querySelector("#statusDot");
+const statusText = document.querySelector("#statusText");
+const streamTitle = document.querySelector("#streamTitle");
+const channelTitle = document.querySelector("#channelTitle");
+
+let events;
+let hasYouTubeKey = false;
+
+fetch("/api/config")
+  .then((response) => response.json())
+  .then((config) => {
+    hasYouTubeKey = Boolean(config.hasYouTubeKey);
+    if (!config.hasYouTubeKey) {
+      setStatus("error", "Add YOUTUBE_API_KEY to .env, then restart the server.");
+    } else {
+      setStatus("idle", `Ready. Translation provider: ${config.provider}`);
+    }
+  })
+  .catch(() => setStatus("error", "Could not read server config."));
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  startStream();
+});
+
+stopButton.addEventListener("click", stopStream);
+clearButton.addEventListener("click", () => {
+  feed.replaceChildren();
+});
+
+function startStream() {
+  if (!hasYouTubeKey) {
+    setStatus("error", "Add a real YOUTUBE_API_KEY to .env, then restart the server.");
+    return;
+  }
+
+  stopStream();
+
+  const params = new URLSearchParams({
+    video: videoInput.value.trim(),
+    target: targetLang.value,
+    source: sourceLang.value
+  });
+
+  events = new EventSource(`/api/stream?${params.toString()}`);
+  startButton.disabled = true;
+  stopButton.disabled = false;
+  setStatus("waiting", "Connecting...");
+
+  events.addEventListener("meta", (event) => {
+    const data = JSON.parse(event.data);
+    streamTitle.textContent = data.title;
+    channelTitle.textContent = data.channelTitle;
+    setStatus("live", `Connected. Translating to ${data.targetLang}.`);
+  });
+
+  events.addEventListener("status", (event) => {
+    const data = JSON.parse(event.data);
+    setStatus("waiting", data.message);
+  });
+
+  events.addEventListener("message", (event) => {
+    const data = JSON.parse(event.data);
+    addMessage(data);
+  });
+
+  events.addEventListener("app-error", (event) => {
+    if (event.data) {
+      const data = JSON.parse(event.data);
+      setStatus("error", data.message);
+      if (data.fatal) {
+        stopStream("error");
+      }
+    }
+  });
+
+  events.addEventListener("error", () => {
+    if (events?.readyState === EventSource.CLOSED) {
+      setStatus("idle", "Disconnected.");
+      startButton.disabled = false;
+      stopButton.disabled = true;
+    } else {
+      setStatus("waiting", "Reconnecting...");
+    }
+  });
+}
+
+function stopStream(statusKind = "idle") {
+  if (events) {
+    events.close();
+    events = undefined;
+  }
+  startButton.disabled = false;
+  stopButton.disabled = true;
+  if (statusKind === "idle") {
+    setStatus("idle", "Stopped");
+  }
+}
+
+function addMessage(message) {
+  const item = document.createElement("li");
+  item.className = "message";
+
+  const avatar = document.createElement("div");
+  avatar.className = "avatar";
+  if (message.authorPhoto) {
+    const image = document.createElement("img");
+    image.src = message.authorPhoto;
+    image.alt = "";
+    avatar.append(image);
+  }
+
+  const body = document.createElement("div");
+
+  const top = document.createElement("div");
+  top.className = "message-top";
+
+  const author = document.createElement("span");
+  author.className = "author";
+  author.textContent = message.authorName;
+  top.append(author);
+
+  for (const badge of badgesFor(message)) {
+    const element = document.createElement("span");
+    element.className = "badge";
+    element.textContent = badge;
+    top.append(element);
+  }
+
+  const time = document.createElement("span");
+  time.className = "time";
+  time.textContent = formatTime(message.publishedAt);
+  top.append(time);
+
+  const translated = document.createElement("div");
+  translated.className = "translated";
+  translated.textContent = message.translatedText || message.text;
+
+  const original = document.createElement("div");
+  original.className = "original";
+  original.textContent = message.text;
+
+  body.append(top, translated);
+  if (message.translatedText && message.translatedText !== message.text) {
+    body.append(original);
+  }
+  if (message.translationError) {
+    const warning = document.createElement("div");
+    warning.className = "original";
+    warning.textContent = `Translation unavailable: ${message.translationError}`;
+    body.append(warning);
+  }
+
+  item.append(avatar, body);
+  feed.prepend(item);
+
+  while (feed.children.length > 250) {
+    feed.lastElementChild?.remove();
+  }
+}
+
+function badgesFor(message) {
+  const badges = [];
+  if (message.isOwner) badges.push("owner");
+  if (message.isModerator) badges.push("mod");
+  if (message.isSponsor) badges.push("member");
+  if (message.type && message.type !== "textMessageEvent") badges.push(message.type.replace("Event", ""));
+  return badges;
+}
+
+function setStatus(kind, text) {
+  statusDot.className = `dot ${kind}`;
+  statusText.textContent = text;
+}
+
+function formatTime(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit"
+  }).format(date);
+}

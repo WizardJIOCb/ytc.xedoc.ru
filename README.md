@@ -1,0 +1,70 @@
+# Autochat
+
+Local web app that reads a YouTube livestream chat, translates messages, and shows them in a live browser feed.
+
+## How it works
+
+1. The server extracts a YouTube video ID from a URL.
+2. It calls `videos.list` to find `liveStreamingDetails.activeLiveChatId`.
+3. It polls `liveChatMessages.list` using YouTube's `pollingIntervalMillis`.
+4. It translates message text with the provider from `.env`.
+5. It streams translated messages to the browser with Server-Sent Events.
+
+## Setup
+
+```powershell
+cd C:\Projects\crazy\autochat
+copy .env.example .env
+notepad .env
+npm start
+```
+
+Open:
+
+```text
+http://localhost:5177
+```
+
+## Environment
+
+`YOUTUBE_API_KEY` is required.
+
+The default prototype translator is:
+
+```text
+TRANSLATE_PROVIDER=google-free
+```
+
+It uses a public Google Translate endpoint without a key. It is convenient for local testing, but not ideal for a production app.
+
+For a local offline-ish option, use LibreTranslate:
+
+```powershell
+docker run -it -p 5000:5000 libretranslate/libretranslate
+```
+
+Then keep:
+
+```text
+TRANSLATE_PROVIDER=libretranslate
+LIBRETRANSLATE_URL=http://localhost:5000
+```
+
+You can also use:
+
+```text
+TRANSLATE_PROVIDER=openai
+OPENAI_API_KEY=...
+```
+
+or:
+
+```text
+TRANSLATE_PROVIDER=google
+GOOGLE_TRANSLATE_API_KEY=...
+```
+
+## Notes
+
+- The current MVP reads public chat with an API key. If YouTube returns `403 forbidden` for a specific stream, the next step is adding OAuth.
+- `liveChatMessages.streamList` can reduce latency and quota use, but polling is simpler for the first version.

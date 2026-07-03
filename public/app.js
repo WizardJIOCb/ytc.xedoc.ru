@@ -15,6 +15,8 @@ const videoTitle = document.querySelector("#videoTitle");
 const videoToggleButton = document.querySelector("#videoToggleButton");
 const videoFrame = document.querySelector("#videoFrame");
 const viewerCountBadges = document.querySelectorAll(".viewer-count");
+const app = document.querySelector(".app");
+const chatComposer = document.querySelector("#chatComposer");
 const youtubeAuthDot = document.querySelector("#youtubeAuthDot");
 const youtubeAuthText = document.querySelector("#youtubeAuthText");
 const youtubeAuthButton = document.querySelector("#youtubeAuthButton");
@@ -239,6 +241,8 @@ function updateChatComposerState() {
   const hasStream = Boolean(currentPlayerVideoId);
   const canSend = configured && authorized && hasStream && !isSendingChatMessage;
 
+  chatComposer.hidden = !configured;
+  app.classList.toggle("has-chat-composer", configured);
   youtubeAuthButton.hidden = !configured || authorized;
   youtubeAuthButton.disabled = !configured;
   youtubeLogoutButton.hidden = !authorized;

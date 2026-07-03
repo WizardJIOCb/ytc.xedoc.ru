@@ -38,10 +38,14 @@ select {
 .app {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   gap: 18px;
   min-height: 100vh;
   padding: 18px;
+}
+
+.app.has-chat-composer {
+  grid-template-rows: auto auto auto minmax(0, 1fr);
 }
 
 .control-panel,
@@ -335,6 +339,10 @@ button.secondary,
   border-radius: 8px;
 }
 
+.chat-composer[hidden] {
+  display: none;
+}
+
 .composer-status {
   display: flex;
   gap: 10px;
@@ -456,6 +464,10 @@ button.secondary,
 
 @media (max-width: 1100px) {
   .app {
+    grid-template-rows: auto auto minmax(520px, 1fr);
+  }
+
+  .app.has-chat-composer {
     grid-template-rows: auto auto auto minmax(520px, 1fr);
   }
 

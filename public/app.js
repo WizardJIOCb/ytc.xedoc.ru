@@ -10,10 +10,13 @@ const statusDot = document.querySelector("#statusDot");
 const statusText = document.querySelector("#statusText");
 const streamTitle = document.querySelector("#streamTitle");
 const channelTitle = document.querySelector("#channelTitle");
+const videoPlayer = document.querySelector("#videoPlayer");
+const videoFrame = document.querySelector("#videoFrame");
 
 let events;
 let hasYouTubeKey = false;
 let shouldAutoStart = false;
+let currentPlayerVideoId = "";
 
 const initialParams = new URLSearchParams(window.location.search);
 const initialUrl = initialParams.get("url")?.trim();
@@ -71,6 +74,7 @@ function startStream() {
     const data = JSON.parse(event.data);
     streamTitle.textContent = data.title;
     channelTitle.textContent = data.channelTitle;
+    setVideoPlayer(data.videoId);
     setStatus("live", `Connected. Translating to ${data.targetLang}.`);
   });
 
@@ -96,6 +100,7 @@ function startStream() {
 
   events.addEventListener("error", () => {
     if (events?.readyState === EventSource.CLOSED) {
+      clearVideoPlayer();
       setStatus("idle", "Disconnected.");
       startButton.disabled = false;
       stopButton.disabled = true;
@@ -110,11 +115,33 @@ function stopStream(statusKind = "idle") {
     events.close();
     events = undefined;
   }
+  clearVideoPlayer();
   startButton.disabled = false;
   stopButton.disabled = true;
   if (statusKind === "idle") {
     setStatus("idle", "Stopped");
   }
+}
+
+function setVideoPlayer(videoId) {
+  const cleanVideoId = String(videoId || "").trim();
+  if (!cleanVideoId || cleanVideoId === currentPlayerVideoId) return;
+
+  const embedUrl = new URL(`https://www.youtube.com/embed/${encodeURIComponent(cleanVideoId)}`);
+  embedUrl.searchParams.set("autoplay", "1");
+  embedUrl.searchParams.set("mute", "1");
+  embedUrl.searchParams.set("playsinline", "1");
+  embedUrl.searchParams.set("rel", "0");
+
+  currentPlayerVideoId = cleanVideoId;
+  videoFrame.src = embedUrl.toString();
+  videoPlayer.hidden = false;
+}
+
+function clearVideoPlayer() {
+  currentPlayerVideoId = "";
+  videoFrame.removeAttribute("src");
+  videoPlayer.hidden = true;
 }
 
 function addMessage(message) {

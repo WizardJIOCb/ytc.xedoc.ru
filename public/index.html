@@ -80,6 +80,18 @@
           <button id="clearButton" class="icon-button" type="button" aria-label="Clear chat">Clear</button>
         </header>
 
+        <div id="videoPlayer" class="video-player" hidden>
+          <div class="video-viewport">
+            <iframe
+              id="videoFrame"
+              title="Original livestream video"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+              allowfullscreen
+              referrerpolicy="strict-origin-when-cross-origin"
+            ></iframe>
+          </div>
+        </div>
+
         <ol id="messageFeed" class="feed"></ol>
       </section>
     </main>

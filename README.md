@@ -35,6 +35,24 @@ You can auto-start a stream by passing the livestream URL or video ID in the `ur
 http://localhost:5177/?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DVIDEO_ID
 ```
 
+## Sending chat messages
+
+Reading chat only needs `YOUTUBE_API_KEY`, but writing messages into YouTube live chat requires a Google OAuth 2.0 Web application client.
+
+Set these values in `.env`:
+
+```text
+YOUTUBE_OAUTH_CLIENT_ID=...
+YOUTUBE_OAUTH_CLIENT_SECRET=...
+YOUTUBE_OAUTH_REDIRECT_URI=https://ytc.xedoc.ru/api/auth/youtube/callback
+```
+
+For local development, add this redirect URI in Google Cloud too:
+
+```text
+http://localhost:5177/api/auth/youtube/callback
+```
+
 ## Environment
 
 `YOUTUBE_API_KEY` is required.

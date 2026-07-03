@@ -1,6 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { LiveChat } from "youtube-chat";
 
@@ -13,8 +14,13 @@ loadEnv(path.join(__dirname, ".env"));
 const port = Number(process.env.PORT || 5177);
 const translationCache = new Map();
 const activeStreams = new Map();
+const authSessions = new Map();
+const pendingOAuthStates = new Map();
 const streamIdleTimeoutMs = Number(process.env.STREAM_IDLE_TIMEOUT_MS || 30000);
 const unofficialChatIntervalMs = Number(process.env.UNOFFICIAL_CHAT_INTERVAL_MS || 1000);
+const sessionCookieName = "autochat_session";
+const youtubeOAuthScope = "https://www.googleapis.com/auth/youtube.force-ssl";
+const chatMessageMaxLength = 200;
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -24,8 +30,34 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, {
         hasYouTubeKey: hasConfiguredSecret(process.env.YOUTUBE_API_KEY),
         provider: process.env.TRANSLATE_PROVIDER || "none",
-        reader: getReaderMode()
+        reader: getReaderMode(),
+        hasYouTubeOAuth: hasYouTubeOAuthConfig()
       });
+      return;
+    }
+
+    if (url.pathname === "/api/auth/youtube/status") {
+      await handleYouTubeAuthStatus(req, res);
+      return;
+    }
+
+    if (url.pathname === "/api/auth/youtube/start") {
+      await handleYouTubeAuthStart(url, req, res);
+      return;
+    }
+
+    if (url.pathname === "/api/auth/youtube/callback") {
+      await handleYouTubeAuthCallback(url, req, res);
+      return;
+    }
+
+    if (url.pathname === "/api/auth/youtube/logout") {
+      await handleYouTubeAuthLogout(req, res);
+      return;
+    }
+
+    if (url.pathname === "/api/chat/send") {
+      await handleSendChatMessage(req, res);
       return;
     }
 
@@ -76,6 +108,130 @@ async function handleStream(url, req, res) {
   } catch (error) {
     sse(res, "app-error", { message: readableApiError(error), fatal: true });
     res.end();
+  }
+}
+
+async function handleYouTubeAuthStatus(req, res) {
+  const session = getOrCreateAuthSession(req, res);
+  const configured = hasYouTubeOAuthConfig();
+  let authorized = configured && Boolean(session.youtubeTokens?.access_token || session.youtubeTokens?.refresh_token);
+
+  if (configured && authorized) {
+    try {
+      await getYouTubeAccessToken(session);
+    } catch {
+      authorized = false;
+    }
+  }
+
+  sendJson(res, {
+    configured,
+    authorized,
+    scope: youtubeOAuthScope
+  });
+}
+
+async function handleYouTubeAuthStart(url, req, res) {
+  if (!hasYouTubeOAuthConfig()) {
+    sendJson(res, { error: "YouTube OAuth is not configured on this server." }, 400);
+    return;
+  }
+
+  const session = getOrCreateAuthSession(req, res);
+  const state = crypto.randomBytes(24).toString("base64url");
+  const returnTo = safeReturnPath(url.searchParams.get("returnTo") || "/");
+  pendingOAuthStates.set(state, {
+    sessionId: session.id,
+    returnTo,
+    createdAt: Date.now()
+  });
+  cleanupPendingOAuthStates();
+
+  const authUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  authUrl.searchParams.set("client_id", process.env.YOUTUBE_OAUTH_CLIENT_ID);
+  authUrl.searchParams.set("redirect_uri", getYouTubeOAuthRedirectUri(req));
+  authUrl.searchParams.set("response_type", "code");
+  authUrl.searchParams.set("scope", youtubeOAuthScope);
+  authUrl.searchParams.set("access_type", "offline");
+  authUrl.searchParams.set("include_granted_scopes", "true");
+  authUrl.searchParams.set("prompt", "consent");
+  authUrl.searchParams.set("state", state);
+
+  redirect(res, authUrl.toString());
+}
+
+async function handleYouTubeAuthCallback(url, req, res) {
+  const code = url.searchParams.get("code") || "";
+  const state = url.searchParams.get("state") || "";
+  const pending = pendingOAuthStates.get(state);
+  pendingOAuthStates.delete(state);
+
+  if (!code || !pending) {
+    redirect(res, "/?youtubeAuth=error");
+    return;
+  }
+
+  const session = getOrCreateAuthSession(req, res, pending.sessionId);
+  try {
+    const tokens = await exchangeYouTubeOAuthCode(code, getYouTubeOAuthRedirectUri(req));
+    session.youtubeTokens = normalizeOAuthTokens(tokens, session.youtubeTokens);
+    redirect(res, withQueryFlag(pending.returnTo, "youtubeAuth", "ok"));
+  } catch (error) {
+    console.error("YouTube OAuth callback failed:", error);
+    redirect(res, withQueryFlag(pending.returnTo, "youtubeAuth", "error"));
+  }
+}
+
+async function handleYouTubeAuthLogout(req, res) {
+  if (req.method !== "POST") {
+    sendJson(res, { error: "Method not allowed" }, 405);
+    return;
+  }
+
+  const session = getOrCreateAuthSession(req, res);
+  session.youtubeTokens = undefined;
+  sendJson(res, { ok: true });
+}
+
+async function handleSendChatMessage(req, res) {
+  if (req.method !== "POST") {
+    sendJson(res, { error: "Method not allowed" }, 405);
+    return;
+  }
+  if (!hasYouTubeOAuthConfig()) {
+    sendJson(res, { error: "YouTube OAuth is not configured on this server." }, 400);
+    return;
+  }
+
+  try {
+    const session = getOrCreateAuthSession(req, res);
+    const accessToken = await getYouTubeAccessToken(session);
+    const body = await readJsonBody(req);
+    const text = String(body.text || "").trim();
+    const videoId = extractYouTubeVideoId(String(body.video || ""));
+
+    if (!videoId) {
+      throw new Error("Start a valid livestream before sending a chat message.");
+    }
+    if (!text) {
+      throw new Error("Type a message first.");
+    }
+    if (text.length > chatMessageMaxLength) {
+      throw new Error(`YouTube chat messages are limited to ${chatMessageMaxLength} characters here.`);
+    }
+
+    const stream = activeStreams.get(videoId);
+    const liveChatId = await getWritableLiveChatId(videoId, stream, accessToken);
+    const inserted = await insertLiveChatMessage(liveChatId, text, accessToken);
+    stream?.injectLiveChatMessage(inserted);
+
+    sendJson(res, {
+      ok: true,
+      messageId: inserted.id || "",
+      message: normalizeLiveChatMessage(inserted)
+    });
+  } catch (error) {
+    sendJson(res, { error: readableApiError(error) }, error.status || 400);
   }
 }
 
@@ -383,6 +539,17 @@ class SharedChatStream {
     }
   }
 
+  injectLiveChatMessage(item) {
+    if (!item?.id || this.sentIds.has(item.id)) return;
+    this.sentIds.add(item.id);
+
+    const message = normalizeLiveChatMessage(item);
+    if (!message.text) return;
+
+    this.pushHistory(message);
+    this.broadcastMessage(message);
+  }
+
   async sendTranslatedMessage(client, message) {
     if (client.closed) return;
 
@@ -466,6 +633,65 @@ class YouTubeClient {
 
     return fetchJson(url);
   }
+}
+
+async function getWritableLiveChatId(videoId, stream, accessToken) {
+  const activeLiveChatId = stream?.meta?.liveChatId || "";
+  if (activeLiveChatId && !activeLiveChatId.startsWith("unofficial:")) {
+    return activeLiveChatId;
+  }
+
+  const live = await getLiveChatWithOAuth(videoId, accessToken);
+  return live.liveChatId;
+}
+
+async function getLiveChatWithOAuth(videoId, accessToken) {
+  const url = new URL("https://www.googleapis.com/youtube/v3/videos");
+  url.searchParams.set("part", "snippet,liveStreamingDetails");
+  url.searchParams.set("id", videoId);
+
+  const data = await fetchJson(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`
+    }
+  });
+  const video = data.items?.[0];
+  if (!video) {
+    throw new Error("YouTube video was not found.");
+  }
+
+  const liveChatId = video.liveStreamingDetails?.activeLiveChatId;
+  if (!liveChatId) {
+    throw new Error("No active live chat found. The stream may be offline, ended, or chat is disabled.");
+  }
+
+  return {
+    liveChatId,
+    title: video.snippet?.title || "Untitled livestream",
+    channelTitle: video.snippet?.channelTitle || "Unknown channel"
+  };
+}
+
+async function insertLiveChatMessage(liveChatId, text, accessToken) {
+  const url = new URL("https://www.googleapis.com/youtube/v3/liveChat/messages");
+  url.searchParams.set("part", "snippet");
+
+  return fetchJson(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      snippet: {
+        liveChatId,
+        type: "textMessageEvent",
+        textMessageDetails: {
+          messageText: text
+        }
+      }
+    })
+  });
 }
 
 async function translateText(text, options) {
@@ -596,8 +822,8 @@ async function translateWithGoogle(text, { sourceLang, targetLang }) {
   return data.data?.translations?.[0]?.translatedText;
 }
 
-async function fetchJson(url) {
-  const response = await fetch(url);
+async function fetchJson(url, init) {
+  const response = await fetch(url, init);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const message = data.error?.message || data.error_description || `HTTP ${response.status}`;
@@ -610,6 +836,186 @@ async function fetchJson(url) {
   return data;
 }
 
+function hasYouTubeOAuthConfig() {
+  return (
+    hasConfiguredSecret(process.env.YOUTUBE_OAUTH_CLIENT_ID) &&
+    hasConfiguredSecret(process.env.YOUTUBE_OAUTH_CLIENT_SECRET)
+  );
+}
+
+function getOrCreateAuthSession(req, res, forcedSessionId) {
+  const cookies = parseCookies(req.headers.cookie || "");
+  const cookieSessionId = cookies[sessionCookieName] || "";
+  const sessionId = isSafeSessionId(forcedSessionId)
+    ? forcedSessionId
+    : isSafeSessionId(cookieSessionId)
+      ? cookieSessionId
+      : crypto.randomBytes(24).toString("base64url");
+
+  let session = authSessions.get(sessionId);
+  if (!session) {
+    session = { id: sessionId, createdAt: Date.now() };
+    authSessions.set(sessionId, session);
+  }
+  session.lastSeenAt = Date.now();
+  setSessionCookie(req, res, sessionId);
+  cleanupAuthSessions();
+  return session;
+}
+
+function parseCookies(header) {
+  const cookies = {};
+  for (const part of header.split(";")) {
+    const index = part.indexOf("=");
+    if (index === -1) continue;
+    const name = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+    if (!name) continue;
+    cookies[name] = decodeURIComponent(value);
+  }
+  return cookies;
+}
+
+function setSessionCookie(req, res, sessionId) {
+  const parts = [
+    `${sessionCookieName}=${encodeURIComponent(sessionId)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Max-Age=2592000"
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push("Secure");
+  }
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+
+function isHttpsRequest(req) {
+  return req.headers["x-forwarded-proto"] === "https" || Boolean(req.socket.encrypted);
+}
+
+function isSafeSessionId(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9_-]{24,128}$/.test(value);
+}
+
+function cleanupAuthSessions() {
+  const maxAge = 30 * 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  for (const [id, session] of authSessions) {
+    if (now - (session.lastSeenAt || session.createdAt || 0) > maxAge) {
+      authSessions.delete(id);
+    }
+  }
+}
+
+function cleanupPendingOAuthStates() {
+  const maxAge = 10 * 60 * 1000;
+  const now = Date.now();
+  for (const [state, pending] of pendingOAuthStates) {
+    if (now - pending.createdAt > maxAge) {
+      pendingOAuthStates.delete(state);
+    }
+  }
+}
+
+function getYouTubeOAuthRedirectUri(req) {
+  if (process.env.YOUTUBE_OAUTH_REDIRECT_URI) {
+    return process.env.YOUTUBE_OAUTH_REDIRECT_URI;
+  }
+  const protocol = isHttpsRequest(req) ? "https" : "http";
+  const host = req.headers["x-forwarded-host"] || req.headers.host || `localhost:${port}`;
+  return `${protocol}://${host}/api/auth/youtube/callback`;
+}
+
+async function exchangeYouTubeOAuthCode(code, redirectUri) {
+  return fetchOAuthToken({
+    code,
+    client_id: process.env.YOUTUBE_OAUTH_CLIENT_ID,
+    client_secret: process.env.YOUTUBE_OAUTH_CLIENT_SECRET,
+    redirect_uri: redirectUri,
+    grant_type: "authorization_code"
+  });
+}
+
+async function refreshYouTubeOAuthToken(refreshToken) {
+  return fetchOAuthToken({
+    refresh_token: refreshToken,
+    client_id: process.env.YOUTUBE_OAUTH_CLIENT_ID,
+    client_secret: process.env.YOUTUBE_OAUTH_CLIENT_SECRET,
+    grant_type: "refresh_token"
+  });
+}
+
+async function fetchOAuthToken(params) {
+  const response = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(params)
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error_description || data.error || `OAuth token request failed with HTTP ${response.status}`);
+  }
+  return data;
+}
+
+function normalizeOAuthTokens(tokens, previous) {
+  const expiresIn = Number(tokens.expires_in || 3600);
+  return {
+    access_token: tokens.access_token || previous?.access_token || "",
+    refresh_token: tokens.refresh_token || previous?.refresh_token || "",
+    expires_at: Date.now() + Math.max(expiresIn - 60, 60) * 1000,
+    scope: tokens.scope || previous?.scope || "",
+    token_type: tokens.token_type || previous?.token_type || "Bearer"
+  };
+}
+
+async function getYouTubeAccessToken(session) {
+  const tokens = session.youtubeTokens;
+  if (!tokens?.access_token && !tokens?.refresh_token) {
+    const error = new Error("Connect your YouTube account first.");
+    error.status = 401;
+    throw error;
+  }
+
+  if (tokens.access_token && Date.now() < Number(tokens.expires_at || 0)) {
+    return tokens.access_token;
+  }
+  if (!tokens.refresh_token) {
+    session.youtubeTokens = undefined;
+    const error = new Error("YouTube authorization expired. Connect YouTube again.");
+    error.status = 401;
+    throw error;
+  }
+
+  const refreshed = await refreshYouTubeOAuthToken(tokens.refresh_token);
+  session.youtubeTokens = normalizeOAuthTokens(refreshed, tokens);
+  return session.youtubeTokens.access_token;
+}
+
+async function readJsonBody(req, maxBytes = 8192) {
+  let body = "";
+  for await (const chunk of req) {
+    body += chunk;
+    if (Buffer.byteLength(body) > maxBytes) {
+      throw new Error("Request body is too large.");
+    }
+  }
+  if (!body) return {};
+  return JSON.parse(body);
+}
+
+function safeReturnPath(value) {
+  if (!value || !value.startsWith("/") || value.startsWith("//")) return "/";
+  return value;
+}
+
+function withQueryFlag(pathname, name, value) {
+  const url = new URL(pathname, "http://localhost");
+  url.searchParams.set(name, value);
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 function normalizeLiveChatMessage(item) {
   const snippet = item.snippet || {};
   const author = item.authorDetails || {};
@@ -619,7 +1025,7 @@ function normalizeLiveChatMessage(item) {
     id: item.id,
     type: snippet.type || "unknown",
     publishedAt: snippet.publishedAt || new Date().toISOString(),
-    authorName: author.displayName || "Unknown",
+    authorName: author.displayName || (snippet.authorChannelId ? "You" : "Unknown"),
     authorPhoto: author.profileImageUrl || "",
     authorChannelUrl: author.channelUrl || "",
     isOwner: Boolean(author.isChatOwner),
@@ -714,6 +1120,11 @@ async function serveStatic(requestPath, res) {
 function sendJson(res, data, status = 200) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(data));
+}
+
+function redirect(res, location, status = 302) {
+  res.writeHead(status, { Location: location });
+  res.end();
 }
 
 function sse(res, event, data) {

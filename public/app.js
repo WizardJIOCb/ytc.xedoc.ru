@@ -15,11 +15,20 @@ const videoTitle = document.querySelector("#videoTitle");
 const videoToggleButton = document.querySelector("#videoToggleButton");
 const videoFrame = document.querySelector("#videoFrame");
 const viewerCountBadges = document.querySelectorAll(".viewer-count");
+const youtubeAuthDot = document.querySelector("#youtubeAuthDot");
+const youtubeAuthText = document.querySelector("#youtubeAuthText");
+const youtubeAuthButton = document.querySelector("#youtubeAuthButton");
+const youtubeLogoutButton = document.querySelector("#youtubeLogoutButton");
+const chatComposerForm = document.querySelector("#chatComposerForm");
+const chatMessageInput = document.querySelector("#chatMessageInput");
+const sendChatButton = document.querySelector("#sendChatButton");
 
 let events;
 let hasYouTubeKey = false;
 let shouldAutoStart = false;
 let currentPlayerVideoId = "";
+let youtubeAuth = { configured: false, authorized: false };
+let isSendingChatMessage = false;
 
 const initialParams = new URLSearchParams(window.location.search);
 const initialUrl = initialParams.get("url")?.trim();
@@ -44,6 +53,9 @@ fetch("/api/config")
   })
   .catch(() => setStatus("error", "Could not read server config."));
 
+readOAuthCallbackStatus();
+loadYouTubeAuthStatus();
+
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   startStream();
@@ -56,6 +68,28 @@ clearButton.addEventListener("click", () => {
 videoToggleButton.addEventListener("click", () => {
   setVideoCollapsed(!videoPanel.classList.contains("is-collapsed"));
 });
+youtubeAuthButton.addEventListener("click", () => {
+  const returnTo = `${window.location.pathname}${window.location.search}`;
+  window.location.href = `/api/auth/youtube/start?returnTo=${encodeURIComponent(returnTo)}`;
+});
+youtubeLogoutButton.addEventListener("click", async () => {
+  youtubeLogoutButton.disabled = true;
+  try {
+    await fetchJson("/api/auth/youtube/logout", { method: "POST" });
+    youtubeAuth = { configured: youtubeAuth.configured, authorized: false };
+    setYouTubeAuthStatus("idle", "YouTube disconnected.");
+  } catch (error) {
+    setYouTubeAuthStatus("error", error.message);
+  } finally {
+    youtubeLogoutButton.disabled = false;
+    updateChatComposerState();
+  }
+});
+chatComposerForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  await sendChatMessage();
+});
+chatMessageInput.addEventListener("input", updateChatComposerState);
 
 function startStream() {
   if (!hasYouTubeKey) {
@@ -148,6 +182,10 @@ function setVideoPlayer(videoId, title) {
   if (!isSameVideo && !videoPanel.classList.contains("is-collapsed")) {
     videoFrame.src = buildVideoEmbedUrl(cleanVideoId);
   }
+  updateChatComposerState();
+  if (youtubeAuth.authorized) {
+    setYouTubeAuthStatus("live", "YouTube connected. Ready to send.");
+  }
 }
 
 function clearVideoPlayer() {
@@ -155,6 +193,107 @@ function clearVideoPlayer() {
   videoTitle.textContent = "Waiting for a livestream";
   videoPanel.classList.remove("has-video");
   videoFrame.removeAttribute("src");
+  updateChatComposerState();
+  if (youtubeAuth.authorized) {
+    setYouTubeAuthStatus("live", "YouTube connected. Start a stream to send chat.");
+  }
+}
+
+async function loadYouTubeAuthStatus() {
+  try {
+    youtubeAuth = await fetchJson("/api/auth/youtube/status");
+    if (!youtubeAuth.configured) {
+      setYouTubeAuthStatus("error", "YouTube OAuth is not configured on this server.");
+    } else if (youtubeAuth.authorized) {
+      setYouTubeAuthStatus("live", "YouTube connected. Start a stream to send chat.");
+    } else {
+      setYouTubeAuthStatus("idle", "Connect YouTube to send messages.");
+    }
+  } catch {
+    youtubeAuth = { configured: false, authorized: false };
+    setYouTubeAuthStatus("error", "Could not read YouTube authorization status.");
+  } finally {
+    updateChatComposerState();
+  }
+}
+
+function readOAuthCallbackStatus() {
+  const params = new URLSearchParams(window.location.search);
+  const status = params.get("youtubeAuth");
+  if (!status) return;
+
+  if (status === "ok") {
+    setYouTubeAuthStatus("live", "YouTube connected.");
+  } else {
+    setYouTubeAuthStatus("error", "YouTube connection failed.");
+  }
+  params.delete("youtubeAuth");
+  const nextSearch = params.toString();
+  const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+  window.history.replaceState({}, "", nextUrl);
+}
+
+function updateChatComposerState() {
+  const configured = Boolean(youtubeAuth.configured);
+  const authorized = Boolean(youtubeAuth.authorized);
+  const hasStream = Boolean(currentPlayerVideoId);
+  const canSend = configured && authorized && hasStream && !isSendingChatMessage;
+
+  youtubeAuthButton.hidden = !configured || authorized;
+  youtubeAuthButton.disabled = !configured;
+  youtubeLogoutButton.hidden = !authorized;
+  chatMessageInput.disabled = !canSend;
+  sendChatButton.disabled = !canSend || !chatMessageInput.value.trim();
+
+  if (!configured) {
+    chatMessageInput.placeholder = "YouTube OAuth is not configured on this server";
+  } else if (!authorized) {
+    chatMessageInput.placeholder = "Connect YouTube to send a message";
+  } else if (!hasStream) {
+    chatMessageInput.placeholder = "Start a livestream to send a message";
+  } else {
+    chatMessageInput.placeholder = "Write to this YouTube live chat";
+  }
+}
+
+async function sendChatMessage() {
+  const text = chatMessageInput.value.trim();
+  if (!text || isSendingChatMessage) return;
+
+  isSendingChatMessage = true;
+  updateChatComposerState();
+  setYouTubeAuthStatus("waiting", "Sending message...");
+  try {
+    await fetchJson("/api/chat/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        video: videoInput.value.trim(),
+        text
+      })
+    });
+    chatMessageInput.value = "";
+    setYouTubeAuthStatus("live", "Message sent.");
+  } catch (error) {
+    setYouTubeAuthStatus("error", error.message);
+  } finally {
+    isSendingChatMessage = false;
+    updateChatComposerState();
+  }
+}
+
+async function fetchJson(url, options) {
+  const response = await fetch(url, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || `Request failed with HTTP ${response.status}`);
+  }
+  return data;
+}
+
+function setYouTubeAuthStatus(kind, text) {
+  youtubeAuthDot.className = `dot ${kind}`;
+  youtubeAuthText.textContent = text;
 }
 
 function updateServiceViewerCount(value) {

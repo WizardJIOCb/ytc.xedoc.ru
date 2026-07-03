@@ -101,6 +101,30 @@
         </div>
       </section>
 
+      <section class="chat-composer" aria-label="Send YouTube chat message">
+        <div class="composer-status">
+          <span id="youtubeAuthDot" class="dot idle"></span>
+          <span id="youtubeAuthText">Checking YouTube authorization...</span>
+        </div>
+
+        <div class="composer-auth-actions">
+          <button id="youtubeAuthButton" class="secondary" type="button">Connect YouTube</button>
+          <button id="youtubeLogoutButton" class="secondary" type="button" hidden>Disconnect</button>
+        </div>
+
+        <form id="chatComposerForm" class="composer-form">
+          <input
+            id="chatMessageInput"
+            name="message"
+            autocomplete="off"
+            maxlength="200"
+            placeholder="Connect YouTube and start a stream to send a message"
+            disabled
+          />
+          <button id="sendChatButton" type="submit" disabled>Send</button>
+        </form>
+      </section>
+
       <section class="feed-shell" aria-label="Translated chat">
         <header class="feed-header">
           <div>

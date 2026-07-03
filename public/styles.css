@@ -38,7 +38,7 @@ select {
 .app {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr);
   gap: 18px;
   min-height: 100vh;
   padding: 18px;
@@ -46,6 +46,7 @@ select {
 
 .control-panel,
 .video-panel,
+.chat-composer,
 .feed-shell {
   border: 1px solid var(--line);
   background: rgba(25, 27, 32, 0.92);
@@ -324,6 +325,46 @@ button.secondary,
   display: none;
 }
 
+.chat-composer {
+  display: grid;
+  grid-template-columns: auto auto minmax(260px, 1fr);
+  gap: 12px;
+  align-items: center;
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: 8px;
+}
+
+.composer-status {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.composer-status span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.composer-auth-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.composer-auth-actions button {
+  min-width: 132px;
+}
+
+.composer-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 92px;
+  gap: 10px;
+  min-width: 0;
+}
+
 .feed {
   display: flex;
   flex-direction: column;
@@ -415,7 +456,7 @@ button.secondary,
 
 @media (max-width: 1100px) {
   .app {
-    grid-template-rows: auto auto minmax(520px, 1fr);
+    grid-template-rows: auto auto auto minmax(520px, 1fr);
   }
 
   .control-panel {
@@ -431,6 +472,15 @@ button.secondary,
   .status-line {
     min-width: 0;
   }
+
+  .chat-composer {
+    grid-template-columns: 1fr;
+  }
+
+  .composer-auth-actions,
+  .composer-form {
+    width: 100%;
+  }
 }
 
 @media (max-width: 520px) {
@@ -439,8 +489,13 @@ button.secondary,
   }
 
   .inline-fields,
-  .actions {
+  .actions,
+  .composer-form {
     grid-template-columns: 1fr;
+  }
+
+  .composer-auth-actions {
+    flex-direction: column;
   }
 
   .feed-header {

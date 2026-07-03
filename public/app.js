@@ -13,6 +13,14 @@ const channelTitle = document.querySelector("#channelTitle");
 
 let events;
 let hasYouTubeKey = false;
+let shouldAutoStart = false;
+
+const initialParams = new URLSearchParams(window.location.search);
+const initialUrl = initialParams.get("url")?.trim();
+if (initialUrl) {
+  videoInput.value = initialUrl;
+  shouldAutoStart = true;
+}
 
 fetch("/api/config")
   .then((response) => response.json())
@@ -22,6 +30,10 @@ fetch("/api/config")
       setStatus("error", "Add YOUTUBE_API_KEY to .env, then restart the server.");
     } else {
       setStatus("idle", `Ready. Translation provider: ${config.provider}`);
+      if (shouldAutoStart) {
+        shouldAutoStart = false;
+        startStream();
+      }
     }
   })
   .catch(() => setStatus("error", "Could not read server config."));

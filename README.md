@@ -29,6 +29,12 @@ Open:
 http://localhost:5177
 ```
 
+You can auto-start a stream by passing the livestream URL or video ID in the `url` query parameter:
+
+```text
+http://localhost:5177/?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DVIDEO_ID
+```
+
 ## Environment
 
 `YOUTUBE_API_KEY` is required.

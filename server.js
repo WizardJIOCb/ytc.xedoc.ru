@@ -113,6 +113,7 @@ class SharedChatStream {
 
     reqKeepAlive(client.res);
     sse(client.res, "status", this.status);
+    this.broadcastViewerCount();
     if (this.meta) {
       this.sendMeta(client);
       this.sendHistory(client);
@@ -121,12 +122,16 @@ class SharedChatStream {
       sse(client.res, "app-error", { message: this.fatalError, fatal: true });
       client.res.end();
       this.clients.delete(client);
+      this.broadcastViewerCount();
       return;
     }
 
     client.req.on("close", () => {
       client.closed = true;
-      this.clients.delete(client);
+      const removed = this.clients.delete(client);
+      if (removed) {
+        this.broadcastViewerCount();
+      }
       if (this.clients.size === 0) {
         this.scheduleIdleStop();
       }
@@ -344,10 +349,18 @@ class SharedChatStream {
     }
   }
 
+  broadcastViewerCount() {
+    this.broadcast("viewer-count", {
+      videoId: this.videoId,
+      serviceViewerCount: this.clients.size
+    });
+  }
+
   sendMeta(client) {
     sse(client.res, "meta", {
       ...this.meta,
-      targetLang: client.targetLang
+      targetLang: client.targetLang,
+      serviceViewerCount: this.clients.size
     });
   }
 

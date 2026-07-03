@@ -233,6 +233,25 @@ button.secondary,
   min-width: 0;
 }
 
+.header-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 10px;
+  align-items: center;
+}
+
+.viewer-count {
+  border: 1px solid rgba(77, 214, 178, 0.32);
+  border-radius: 999px;
+  background: rgba(77, 214, 178, 0.1);
+  color: var(--accent-2);
+  padding: 7px 10px;
+  font-size: 13px;
+  font-weight: 750;
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .feed-header h2 {
   font-size: 20px;
   line-height: 1.25;
@@ -432,6 +451,16 @@ button.secondary,
   .video-panel-header {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .header-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .viewer-count {
+    flex: 1 1 auto;
+    text-align: center;
   }
 
   .icon-button,

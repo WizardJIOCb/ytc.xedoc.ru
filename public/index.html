@@ -77,9 +77,12 @@
             <p>Original video</p>
             <h2 id="videoTitle">Waiting for a livestream</h2>
           </div>
-          <button id="videoToggleButton" class="secondary compact-button" type="button" aria-expanded="true">
-            Hide
-          </button>
+          <div class="header-actions">
+            <span id="serviceViewerCountVideo" class="viewer-count" hidden>Watching here: 0</span>
+            <button id="videoToggleButton" class="secondary compact-button" type="button" aria-expanded="true">
+              Hide
+            </button>
+          </div>
         </header>
 
         <div id="videoBody" class="video-body">
@@ -104,7 +107,10 @@
             <p id="channelTitle">No stream connected</p>
             <h2 id="streamTitle">Waiting for a live chat</h2>
           </div>
-          <button id="clearButton" class="icon-button" type="button" aria-label="Clear chat">Clear</button>
+          <div class="header-actions">
+            <span id="serviceViewerCountChat" class="viewer-count" hidden>Watching here: 0</span>
+            <button id="clearButton" class="icon-button" type="button" aria-label="Clear chat">Clear</button>
+          </div>
         </header>
 
         <ol id="messageFeed" class="feed"></ol>

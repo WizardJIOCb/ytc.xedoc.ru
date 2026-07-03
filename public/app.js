@@ -14,6 +14,7 @@ const videoPanel = document.querySelector("#videoPanel");
 const videoTitle = document.querySelector("#videoTitle");
 const videoToggleButton = document.querySelector("#videoToggleButton");
 const videoFrame = document.querySelector("#videoFrame");
+const viewerCountBadges = document.querySelectorAll(".viewer-count");
 
 let events;
 let hasYouTubeKey = false;
@@ -80,12 +81,18 @@ function startStream() {
     streamTitle.textContent = data.title;
     channelTitle.textContent = data.channelTitle;
     setVideoPlayer(data.videoId, data.title);
+    updateServiceViewerCount(data.serviceViewerCount);
     setStatus("live", `Connected. Translating to ${data.targetLang}.`);
   });
 
   events.addEventListener("status", (event) => {
     const data = JSON.parse(event.data);
     setStatus("waiting", data.message);
+  });
+
+  events.addEventListener("viewer-count", (event) => {
+    const data = JSON.parse(event.data);
+    updateServiceViewerCount(data.serviceViewerCount);
   });
 
   events.addEventListener("message", (event) => {
@@ -106,6 +113,7 @@ function startStream() {
   events.addEventListener("error", () => {
     if (events?.readyState === EventSource.CLOSED) {
       clearVideoPlayer();
+      clearServiceViewerCount();
       setStatus("idle", "Disconnected.");
       startButton.disabled = false;
       stopButton.disabled = true;
@@ -121,6 +129,7 @@ function stopStream(statusKind = "idle") {
     events = undefined;
   }
   clearVideoPlayer();
+  clearServiceViewerCount();
   startButton.disabled = false;
   stopButton.disabled = true;
   if (statusKind === "idle") {
@@ -146,6 +155,27 @@ function clearVideoPlayer() {
   videoTitle.textContent = "Waiting for a livestream";
   videoPanel.classList.remove("has-video");
   videoFrame.removeAttribute("src");
+}
+
+function updateServiceViewerCount(value) {
+  const count = Number(value);
+  if (!Number.isFinite(count) || count < 1) {
+    clearServiceViewerCount();
+    return;
+  }
+
+  const label = `${count} watching here`;
+  for (const badge of viewerCountBadges) {
+    badge.textContent = label;
+    badge.hidden = false;
+  }
+}
+
+function clearServiceViewerCount() {
+  for (const badge of viewerCountBadges) {
+    badge.textContent = "Watching here: 0";
+    badge.hidden = true;
+  }
 }
 
 function setVideoCollapsed(collapsed) {

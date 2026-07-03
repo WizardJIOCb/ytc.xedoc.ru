@@ -10,7 +10,9 @@ const statusDot = document.querySelector("#statusDot");
 const statusText = document.querySelector("#statusText");
 const streamTitle = document.querySelector("#streamTitle");
 const channelTitle = document.querySelector("#channelTitle");
-const videoPlayer = document.querySelector("#videoPlayer");
+const videoPanel = document.querySelector("#videoPanel");
+const videoTitle = document.querySelector("#videoTitle");
+const videoToggleButton = document.querySelector("#videoToggleButton");
 const videoFrame = document.querySelector("#videoFrame");
 
 let events;
@@ -50,6 +52,9 @@ stopButton.addEventListener("click", stopStream);
 clearButton.addEventListener("click", () => {
   feed.replaceChildren();
 });
+videoToggleButton.addEventListener("click", () => {
+  setVideoCollapsed(!videoPanel.classList.contains("is-collapsed"));
+});
 
 function startStream() {
   if (!hasYouTubeKey) {
@@ -74,7 +79,7 @@ function startStream() {
     const data = JSON.parse(event.data);
     streamTitle.textContent = data.title;
     channelTitle.textContent = data.channelTitle;
-    setVideoPlayer(data.videoId);
+    setVideoPlayer(data.videoId, data.title);
     setStatus("live", `Connected. Translating to ${data.targetLang}.`);
   });
 
@@ -123,25 +128,45 @@ function stopStream(statusKind = "idle") {
   }
 }
 
-function setVideoPlayer(videoId) {
+function setVideoPlayer(videoId, title) {
   const cleanVideoId = String(videoId || "").trim();
-  if (!cleanVideoId || cleanVideoId === currentPlayerVideoId) return;
+  if (!cleanVideoId) return;
 
-  const embedUrl = new URL(`https://www.youtube.com/embed/${encodeURIComponent(cleanVideoId)}`);
-  embedUrl.searchParams.set("autoplay", "1");
-  embedUrl.searchParams.set("mute", "1");
-  embedUrl.searchParams.set("playsinline", "1");
-  embedUrl.searchParams.set("rel", "0");
-
+  const isSameVideo = cleanVideoId === currentPlayerVideoId;
   currentPlayerVideoId = cleanVideoId;
-  videoFrame.src = embedUrl.toString();
-  videoPlayer.hidden = false;
+  videoTitle.textContent = title || `YouTube live ${cleanVideoId}`;
+  videoPanel.classList.add("has-video");
+  if (!isSameVideo && !videoPanel.classList.contains("is-collapsed")) {
+    videoFrame.src = buildVideoEmbedUrl(cleanVideoId);
+  }
 }
 
 function clearVideoPlayer() {
   currentPlayerVideoId = "";
+  videoTitle.textContent = "Waiting for a livestream";
+  videoPanel.classList.remove("has-video");
   videoFrame.removeAttribute("src");
-  videoPlayer.hidden = true;
+}
+
+function setVideoCollapsed(collapsed) {
+  videoPanel.classList.toggle("is-collapsed", collapsed);
+  videoToggleButton.textContent = collapsed ? "Show" : "Hide";
+  videoToggleButton.setAttribute("aria-expanded", String(!collapsed));
+
+  if (collapsed) {
+    videoFrame.removeAttribute("src");
+  } else if (currentPlayerVideoId) {
+    videoFrame.src = buildVideoEmbedUrl(currentPlayerVideoId);
+  }
+}
+
+function buildVideoEmbedUrl(videoId) {
+  const embedUrl = new URL(`https://www.youtube.com/embed/${encodeURIComponent(videoId)}`);
+  embedUrl.searchParams.set("autoplay", "1");
+  embedUrl.searchParams.set("mute", "1");
+  embedUrl.searchParams.set("playsinline", "1");
+  embedUrl.searchParams.set("rel", "0");
+  return embedUrl.toString();
 }
 
 function addMessage(message) {
@@ -158,6 +183,7 @@ function addMessage(message) {
   }
 
   const body = document.createElement("div");
+  body.className = "message-body";
 
   const top = document.createElement("div");
   top.className = "message-top";

@@ -71,16 +71,21 @@
         </div>
       </section>
 
-      <section class="feed-shell" aria-label="Translated chat">
-        <header class="feed-header">
+      <section id="videoPanel" class="video-panel" aria-label="Original livestream video">
+        <header class="video-panel-header">
           <div>
-            <p id="channelTitle">No stream connected</p>
-            <h2 id="streamTitle">Waiting for a live chat</h2>
+            <p>Original video</p>
+            <h2 id="videoTitle">Waiting for a livestream</h2>
           </div>
-          <button id="clearButton" class="icon-button" type="button" aria-label="Clear chat">Clear</button>
+          <button id="videoToggleButton" class="secondary compact-button" type="button" aria-expanded="true">
+            Hide
+          </button>
         </header>
 
-        <div id="videoPlayer" class="video-player" hidden>
+        <div id="videoBody" class="video-body">
+          <div id="videoPlaceholder" class="video-placeholder">
+            The original livestream video will appear here after connection.
+          </div>
           <div class="video-viewport">
             <iframe
               id="videoFrame"
@@ -91,6 +96,16 @@
             ></iframe>
           </div>
         </div>
+      </section>
+
+      <section class="feed-shell" aria-label="Translated chat">
+        <header class="feed-header">
+          <div>
+            <p id="channelTitle">No stream connected</p>
+            <h2 id="streamTitle">Waiting for a live chat</h2>
+          </div>
+          <button id="clearButton" class="icon-button" type="button" aria-label="Clear chat">Clear</button>
+        </header>
 
         <ol id="messageFeed" class="feed"></ol>
       </section>
